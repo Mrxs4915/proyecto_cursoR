@@ -1,0 +1,2078 @@
+---
+title: "Inventario y análisis espacial del acueducto de Santa Teresita de Boruca"
+subtitle: "Proyecto final — PF-0953 Programación en R"
+author: "Marcos Chaves Ulate"
+date: "2026-12-03"
+lang: es
+
+language:
+  title-block-author-single: "Autor"
+
+format:
+  html:
+    toc: true
+    toc-title: "Contenido"
+    toc-depth: 3
+    code-fold: true
+    code-summary: "Ver código R"
+    code-tools: true
+    embed-resources: true
+
+execute:
+  message: false
+  warning: false
+---
+
+## Resumen
+
+Este proyecto analiza información espacial y altimétrica obtenida durante un levantamiento del acueducto de Santa Teresita de Boruca. El conjunto de datos incluye 198 puntos del levantamiento, 30 líneas provenientes del dibujo CAD y siete puntos seleccionados que representan elementos principales del sistema. El procesamiento se realizó en R mediante los paquetes `dplyr`, `sf`, `ggplot2`, `plotly`, `DT` y `leaflet`. Se calcularon las longitudes de las tuberías según su diámetro y componente, se construyó el perfil longitudinal de la conducción entre la naciente y el tanque de almacenamiento y se relacionaron espacialmente los datos con la capa de cantones del Instituto Geográfico Nacional. También se utilizaron las cotas para representar la variación altimétrica de la red y calcular diferencias de elevación a lo largo de los ramales. La red cartografiada contiene aproximadamente 4,35 km de tubería en planta, con predominio del diámetro de 1,5 pulgadas. El perfil muestra un aumento de elevación marcado entre la caseta de bombeo y el tanque de almacenamiento. Los resultados se presentan mediante tablas, gráficos y mapas estáticos e interactivos. El documento complementa una aplicación Shiny desarrollada para consultar los tramos según su diámetro y longitud.
+
+## Introducción
+
+El análisis de información geoespacial permite combinar atributos y geometrías dentro de un mismo conjunto de datos y realizar operaciones relacionadas con ubicación, distancia y distribución espacial. En R, el paquete `sf` proporciona una estructura para trabajar con datos vectoriales y sus sistemas de referencia de coordenadas (Pebesma, 2018). A su vez, los paquetes del ecosistema `tidyverse` permiten integrar la preparación, transformación y visualización de datos dentro de un flujo reproducible (Wickham et al., 2019).
+
+En las tareas anteriores del curso trabajé con información relacionada con acueductos rurales. Para este proyecto utilizo los datos obtenidos durante un levantamiento que realicé en el acueducto de Santa Teresita de Boruca, ya que este conjunto contiene tanto puntos como geometrías lineales y permite ampliar el análisis hacia componentes espaciales.
+
+El sistema incluye una naciente, una caseta de bombeo, un tanque de almacenamiento, tanques quiebragradiente y diferentes ramales de conducción y distribución. El levantamiento registra la ubicación y cota de los puntos, mientras que las líneas provenientes del dibujo CAD representan las tuberías y otros elementos lineales.
+
+El análisis se concentra en el manejo y transformación de estos datos mediante R. Se utilizan operaciones con objetos espaciales, transformación de sistemas de referencia, agrupación y resumen de información, relaciones espaciales, tablas interactivas, gráficos y mapas.
+
+Como análisis complementario se calcula una presión estática aproximada a partir de la diferencia de cotas entre los tanques y los puntos de la red. Este cálculo se utiliza como una variable derivada de los datos disponibles y no corresponde a una modelación hidráulica del sistema, ya que no considera caudal, pérdidas de carga, niveles de agua ni otros parámetros hidráulicos.
+
+El proyecto busca responder las siguientes preguntas:
+
+1.  ¿Cuánta tubería está cartografiada y cómo se distribuye según su diámetro nominal y componente del sistema?
+2.  ¿Cómo varía la elevación a lo largo de la conducción entre la naciente, la caseta de bombeo y el tanque de almacenamiento?
+3.  ¿Qué relaciones espaciales pueden obtenerse a partir de la ubicación y las cotas de los elementos del sistema?
+
+## Datos y métodos
+
+### Datos utilizados
+
+Los datos principales corresponden al levantamiento realizado por el autor en el acueducto de Santa Teresita de Boruca.
+
+El archivo `santa_teresita.gpkg` contiene tres capas:
+
+- `lineas`: 30 polilíneas 3D provenientes del dibujo CAD, de las cuales 14 corresponden a tuberías;
+- `levantamiento`: 198 puntos 3D con número de punto, coordenadas, cota y código de campo;
+- `puntos_interes`: siete puntos seleccionados del levantamiento que corresponden a elementos principales del sistema.
+
+Las capas originales utilizan **CR05 / CRTM05 (EPSG:5367)**.
+
+Como segunda fuente se utilizan los límites cantonales del Instituto Geográfico Nacional disponibles en el repositorio del curso. Esta capa utiliza **CR-SIRGAS / CRTM05 (EPSG:8908)**.
+
+Para realizar operaciones espaciales entre ambas fuentes, las capas del levantamiento se transforman a EPSG:8908. Para los mapas web se utiliza WGS84 (EPSG:4326).
+
+### Paquetes utilizados
+
+```{r}
+#| label: paquetes
+
+library(sf)
+library(dplyr)
+library(ggplot2)
+library(DT)
+library(plotly)
+library(leaflet)
+
+fuente <- paste(
+  "Fuente: elaboración propia con datos",
+  "del levantamiento realizado por el autor."
+)
+
+fuente_mapa <- paste(
+  "Fuentes: elaboración propia con datos",
+  "del levantamiento realizado por el autor;",
+  "IGN (s. f.), límite cantonal."
+)
+
+num <- function(x, d = 2) {
+  scales::number(
+    x,
+    accuracy = 10^-d,
+    big.mark = " ",
+    decimal.mark = ","
+  )
+}
+```
+
+Se utilizan `sf` para las capas geoespaciales, `dplyr` para la transformación de los datos, `ggplot2` y `plotly` para los gráficos, `DT` para las tablas interactivas y `leaflet` para el mapa web.
+
+### Lectura de las capas
+
+El GeoPackage se encuentra dentro del repositorio del proyecto y se lee mediante una ruta relativa.
+
+```{r}
+#| label: leer-capas
+
+archivo <- "aplicacion/datos/santa_teresita.gpkg"
+
+url_cantones <- paste0(
+  "https://raw.githubusercontent.com/",
+  "pf0953-programacionr/2026-ii/main/",
+  "datos/cantones.gpkg"
+)
+
+lineas <- st_read(
+  archivo,
+  layer = "lineas",
+  quiet = TRUE
+)
+
+puntos <- st_read(
+  archivo,
+  layer = "levantamiento",
+  quiet = TRUE
+)
+
+interes <- st_read(
+  archivo,
+  layer = "puntos_interes",
+  quiet = TRUE
+)
+
+cantones <- st_read(
+  url_cantones,
+  quiet = TRUE
+)
+```
+
+### Exploración inicial
+
+Antes de transformar los datos se revisan el sistema de referencia, la cantidad de entidades, el tipo de geometría y los atributos disponibles.
+
+```{r}
+#| label: explorar-capas
+
+print(puntos, n = 3)
+
+sapply(
+  list(
+    lineas = lineas,
+    levantamiento = puntos,
+    interes = interes,
+    cantones = cantones
+  ),
+  \(capa) st_crs(capa)$epsg
+)
+
+sapply(
+  list(
+    lineas = lineas,
+    levantamiento = puntos,
+    interes = interes,
+    cantones = cantones
+  ),
+  nrow
+)
+
+sapply(
+  list(
+    lineas = lineas,
+    levantamiento = puntos,
+    interes = interes,
+    cantones = cantones
+  ),
+  \(capa) as.character(
+    st_geometry_type(
+      capa,
+      by_geometry = FALSE
+    )
+  )
+)
+
+names(lineas)
+```
+
+```{r}
+#| label: fig-exploracion
+#| fig-cap: "Líneas CAD y puntos del levantamiento en CR05 / CRTM05."
+
+plot(
+  st_geometry(st_zm(lineas)),
+  col = "grey60",
+  axes = TRUE,
+  main = "Líneas CAD y puntos del levantamiento",
+  xlim = st_bbox(puntos)[c("xmin", "xmax")],
+  ylim = st_bbox(puntos)[c("ymin", "ymax")]
+)
+
+plot(
+  st_geometry(st_zm(puntos)),
+  add = TRUE,
+  pch = 20,
+  cex = 0.6,
+  col = "#245878"
+)
+```
+
+La @fig-exploracion muestra la extensión general del levantamiento y la relación entre las líneas provenientes del dibujo CAD y los puntos medidos en campo.
+
+### Transformación del sistema de referencia
+
+El levantamiento utiliza CR05 / CRTM05 (EPSG:5367), mientras que la capa cantonal utiliza CR-SIRGAS / CRTM05 (EPSG:8908).
+
+Para realizar las operaciones espaciales se utiliza el mismo sistema de referencia.
+
+```{r}
+#| label: transformar-src
+
+lineas <- st_transform(
+  lineas,
+  8908
+)
+
+puntos <- st_transform(
+  puntos,
+  8908
+)
+
+interes <- st_transform(
+  interes,
+  8908
+)
+
+stopifnot(
+  all(
+    vapply(
+      list(
+        lineas,
+        puntos,
+        interes,
+        cantones
+      ),
+      \(capa) st_crs(capa)$epsg == 8908,
+      logical(1)
+    )
+  )
+)
+```
+
+### Preparación de las capas
+
+Los campos de las capas de puntos provienen originalmente de archivos sin encabezado, por lo que se renombran para facilitar su interpretación.
+
+El diámetro de las tuberías se obtiene a partir del nombre de las capas CAD.
+
+```{r}
+#| label: preparar-capas
+
+diametros <- c(
+  "_Tub1" = "1",
+  "_Tub1.5" = "1,5",
+  "_Tub2" = "2",
+  "_Tub2.5" = "2,5",
+  "_Tub3" = "3",
+  "_Tub" = "3"
+)
+
+tuberias <- lineas |>
+  filter(
+    Layer %in% names(diametros)
+  ) |>
+  st_zm() |>
+  mutate(
+    diametro = factor(
+      unname(diametros[Layer]),
+      levels = c(
+        "1",
+        "1,5",
+        "2",
+        "2,5",
+        "3"
+      )
+    )
+  )
+
+tuberias$longitud_m <- as.numeric(
+  st_length(tuberias)
+)
+
+tuberias$componente <- if_else(
+  tuberias$EntityHand %in% c(
+    "DB",
+    "13"
+  ),
+  "Conducción",
+  "Distribución"
+)
+
+puntos <- puntos |>
+  rename(
+    id = field_1,
+    este_cr05 = field_2,
+    norte_cr05 = field_3,
+    cota_m = field_4,
+    codigo = field_5
+  )
+
+interes <- interes |>
+  rename(
+    id = field_1,
+    cota_m = field_4,
+    elemento = field_5
+  ) |>
+  st_zm() |>
+  left_join(
+    st_drop_geometry(puntos) |>
+      select(
+        id,
+        codigo
+      ),
+    by = "id"
+  ) |>
+  mutate(
+    elemento = if_else(
+      id == 3 &
+        codigo == "MedidorLuz",
+      "Medidor eléctrico",
+      elemento
+    )
+  )
+
+resumen_red <- tuberias |>
+  st_drop_geometry() |>
+  group_by(diametro) |>
+  summarise(
+    polilineas = n(),
+    longitud_m = sum(longitud_m),
+    .groups = "drop"
+  )
+
+cota_el <- setNames(
+  interes$cota_m,
+  interes$id
+)
+```
+
+### Verificaciones
+
+Además de la longitud horizontal calculada con `st_length()`, se calcula la longitud tridimensional mediante las coordenadas XYZ originales.
+
+También se revisa la correspondencia entre algunos códigos de campo y las líneas CAD más cercanas.
+
+```{r}
+#| label: verificaciones
+
+lon <- setNames(
+  resumen_red$longitud_m,
+  as.character(resumen_red$diametro)
+)
+
+longitud_2d <- sum(
+  tuberias$longitud_m
+)
+
+longitud_3d <- lineas |>
+  filter(
+    Layer %in% names(diametros)
+  ) |>
+  st_coordinates() |>
+  as.data.frame() |>
+  group_by(L1) |>
+  summarise(
+    l = sum(
+      sqrt(
+        diff(X)^2 +
+          diff(Y)^2 +
+          diff(Z)^2
+      )
+    )
+  ) |>
+  pull(l) |>
+  sum()
+
+electrico <- lineas |>
+  filter(
+    Layer == "_Electrico"
+  ) |>
+  st_zm()
+
+dist_electrico <- min(
+  as.numeric(
+    st_distance(
+      filter(
+        interes,
+        id == 3
+      ),
+      electrico
+    )
+  )
+)
+
+patron <- "^Tub([0-9](\\.[0-9])?)?(Cond|CondPE)?$"
+
+puntos_tub <- puntos |>
+  st_zm() |>
+  filter(
+    grepl(
+      patron,
+      codigo
+    )
+  ) |>
+  mutate(
+    d_codigo = sub(
+      patron,
+      "\\1",
+      codigo
+    )
+  )
+
+puntos_tub$d_linea <- sub(
+  "^_Tub",
+  "",
+  tuberias$Layer[
+    st_nearest_feature(
+      puntos_tub,
+      tuberias
+    )
+  ]
+)
+
+coherencia <- puntos_tub |>
+  st_drop_geometry() |>
+  summarise(
+    con_diametro =
+      sum(d_codigo != ""),
+
+    coinciden =
+      sum(
+        d_codigo != "" &
+          d_codigo == d_linea
+      ),
+
+    sin_diametro =
+      sum(d_codigo == ""),
+
+    sin_diametro_en_salida =
+      sum(
+        d_codigo == "" &
+          d_linea == ""
+      )
+  )
+
+texto_coherencia <- if (
+  coherencia$coinciden ==
+    coherencia$con_diametro
+) {
+  paste(
+    "los",
+    coherencia$con_diametro,
+    "puntos"
+  )
+} else {
+  paste(
+    coherencia$coinciden,
+    "de los",
+    coherencia$con_diametro,
+    "puntos"
+  )
+}
+
+codigos <- puntos |>
+  st_drop_geometry() |>
+  count(
+    codigo,
+    sort = TRUE
+  )
+
+knitr::kable(
+  data.frame(
+    Medida = c(
+      "Longitud de tubería en planta (m)",
+      "Longitud de tubería en 3D (m)",
+      "Distancia del medidor a la capa eléctrica (m)"
+    ),
+    Valor = c(
+      num(longitud_2d),
+      num(longitud_3d),
+      num(dist_electrico)
+    )
+  )
+)
+
+knitr::kable(
+  coherencia,
+  col.names = c(
+    "Puntos con diámetro en el código",
+    "Coinciden con la línea",
+    "Puntos Tub sin diámetro",
+    "De ellos, en la salida del tanque"
+  )
+)
+```
+
+Los diámetros obtenidos a partir de las capas CAD concuerdan con el código de campo en `r texto_coherencia` que indican diámetro.
+
+### Recorrido de la red
+
+Para construir los perfiles se define una función que ordena los vértices de varias tuberías y calcula la distancia acumulada.
+
+```{r}
+#| label: funcion-recorrido
+
+recorrido <- function(
+  tramos,
+  invertir = character(0)
+) {
+
+  vertices <- lapply(
+    tramos,
+    \(h) {
+
+      xyz <- st_coordinates(
+        filter(
+          lineas,
+          EntityHand == h
+        )
+      )
+
+      if (
+        h %in% invertir
+      ) {
+        xyz <- xyz[
+          nrow(xyz):1,
+          ,
+          drop = FALSE
+        ]
+      }
+
+      data.frame(
+        tramo = h,
+        x = xyz[, "X"],
+        y = xyz[, "Y"],
+        cota_m = xyz[, "Z"]
+      )
+    }
+  ) |>
+    bind_rows() |>
+    mutate(
+      distancia_m = cumsum(
+        c(
+          0,
+          sqrt(
+            diff(x)^2 +
+              diff(y)^2
+          )
+        )
+      )
+    )
+
+  cercano <- st_nearest_feature(
+    st_as_sf(
+      vertices,
+      coords = c(
+        "x",
+        "y"
+      ),
+      crs = 8908
+    ),
+    st_zm(puntos)
+  )
+
+  vertices |>
+    mutate(
+      punto =
+        puntos$id[cercano],
+
+      codigo =
+        puntos$codigo[cercano],
+
+      diametro =
+        tuberias$diametro[
+          match(
+            tramo,
+            tuberias$EntityHand
+          )
+        ]
+    )
+}
+```
+
+### Relación espacial con la capa de cantones
+
+La ubicación administrativa del sistema se obtiene mediante una unión espacial entre los puntos del levantamiento y la capa de cantones.
+
+```{r}
+#| label: union-cantones
+
+resumen_canton <- puntos |>
+  st_zm() |>
+  st_join(
+    select(
+      cantones,
+      provincia,
+      canton
+    ),
+    join = st_within
+  ) |>
+  st_drop_geometry() |>
+  count(
+    provincia,
+    canton,
+    name = "puntos"
+  )
+
+canton_sistema <- cantones |>
+  filter(
+    canton %in%
+      resumen_canton$canton
+  )
+
+dist_limite <- min(
+  as.numeric(
+    st_distance(
+      tuberias,
+      st_boundary(
+        canton_sistema
+      )
+    )
+  )
+)
+
+knitr::kable(
+  resumen_canton,
+  col.names = c(
+    "Provincia",
+    "Cantón",
+    "Puntos del levantamiento"
+  )
+)
+```
+
+Los `r sum(resumen_canton$puntos)` puntos del levantamiento se ubican en el cantón de **`r resumen_canton$canton[1]`**, provincia de **`r resumen_canton$provincia[1]`**.
+
+### Aplicación Shiny
+
+Como parte del proyecto final se desarrolló una aplicación Shiny para consultar de forma interactiva los datos de las tuberías.
+
+La aplicación está disponible en:
+
+<https://mrxs23.shinyapps.io/proyecto_final_R/>
+
+Los controles permiten seleccionar uno o varios diámetros nominales y establecer un rango de longitud. Una expresión reactiva aplica ambos filtros y genera el conjunto utilizado por las diferentes salidas.
+
+```{r}
+#| eval: false
+
+tuberias_filtradas <- reactive({
+
+  tuberias_web |>
+    filter(
+      diametro %in%
+        input$diametro,
+
+      longitud_m >=
+        input$longitud[1],
+
+      longitud_m <=
+        input$longitud[2]
+    )
+
+})
+```
+
+La misma expresión reactiva se utiliza para actualizar los indicadores, el gráfico, el mapa y la tabla de la aplicación. Los controles se seleccionaron porque corresponden directamente a dos atributos de las tuberías y permiten explorar la composición de la red sin modificar los datos originales.
+
+## Resultados
+
+### Elementos principales
+
+La siguiente tabla resume las cotas de los elementos principales utilizados como referencia.
+
+```{r}
+#| label: tbl-elementos
+#| tbl-cap: "Elementos principales del sistema y sus cotas."
+
+interes |>
+  st_drop_geometry() |>
+  filter(
+    id != 3
+  ) |>
+  mutate(
+    orden = match(
+      id,
+      c(
+        5,
+        8,
+        136,
+        156,
+        67,
+        115
+      )
+    )
+  ) |>
+  arrange(orden) |>
+  transmute(
+    Elemento = elemento,
+    Punto = paste0(
+      "P",
+      id
+    ),
+    `Código de campo` = codigo,
+    `Cota (m)` = num(
+      cota_m,
+      3
+    )
+  ) |>
+  knitr::kable(
+    align = "lllr"
+  )
+```
+
+La naciente está a `r num(cota_el[["5"]], 1)` m y la caseta de bombeo a `r num(cota_el[["136"]], 1)` m.
+
+El tanque de almacenamiento, con una cota de `r num(cota_el[["156"]], 1)` m, corresponde al elemento principal de mayor elevación.
+
+### Inventario del levantamiento
+
+La tabla interactiva contiene los `r nrow(puntos)` puntos del levantamiento.
+
+```{r}
+#| label: tbl-levantamiento
+#| tbl-cap: "Inventario de puntos del levantamiento."
+
+puntos |>
+  st_drop_geometry() |>
+  arrange(id) |>
+  transmute(
+    Punto = id,
+
+    `Código de campo` =
+      factor(codigo),
+
+    `Este CR05 (m)` =
+      este_cr05,
+
+    `Norte CR05 (m)` =
+      norte_cr05,
+
+    `Cota (m)` =
+      cota_m
+  ) |>
+  datatable(
+    rownames = FALSE,
+    filter = "top",
+
+    caption =
+      "Puntos del levantamiento de Santa Teresita de Boruca",
+
+    options = list(
+      pageLength = 10,
+
+      language = list(
+        search = "Buscar:",
+
+        lengthMenu =
+          "Mostrar _MENU_ registros",
+
+        info =
+          paste(
+            "Mostrando _START_ a _END_",
+            "de _TOTAL_ registros"
+          ),
+
+        infoEmpty =
+          "Sin registros",
+
+        infoFiltered =
+          "(filtrados de _MAX_ registros)",
+
+        zeroRecords =
+          "Sin coincidencias",
+
+        paginate = list(
+          previous = "Anterior",
+          "next" = "Siguiente"
+        )
+      )
+    )
+  ) |>
+  formatRound(
+    c(
+      "Este CR05 (m)",
+      "Norte CR05 (m)",
+      "Cota (m)"
+    ),
+    digits = 3,
+    mark = " ",
+    dec.mark = ","
+  )
+```
+
+Cada fila corresponde a un punto medido en campo con su número, código, coordenadas originales y cota.
+
+En el conjunto aparecen `r nrow(codigos)` códigos distintos. El código más frecuente es `r codigos$codigo[1]`, con `r codigos$n[1]` puntos.
+
+### Longitud de tubería por diámetro
+
+```{r}
+#| label: fig-longitud
+#| fig-cap: "Longitud horizontal de tubería según diámetro nominal."
+
+ggplot(
+  resumen_red,
+  aes(
+    x = diametro,
+    y = longitud_m
+  )
+) +
+  geom_col(
+    fill = "#146b73",
+    width = 0.7
+  ) +
+  geom_text(
+    aes(
+      label = num(
+        longitud_m,
+        0
+      )
+    ),
+    vjust = -0.4,
+    size = 3.5
+  ) +
+  scale_y_continuous(
+    labels =
+      \(x) num(
+        x,
+        0
+      ),
+
+    expand =
+      expansion(
+        mult = c(
+          0,
+          0.08
+        )
+      )
+  ) +
+  labs(
+    title =
+      "Longitud de tubería por diámetro nominal",
+
+    x =
+      "Diámetro nominal (pulgadas)",
+
+    y =
+      "Longitud horizontal (m)",
+
+    caption =
+      fuente
+  ) +
+  theme_minimal()
+```
+
+La @fig-longitud muestra que la tubería de **1,5 pulgadas** representa la mayor longitud de la red, con `r num(lon[["1,5"]])` m.
+
+Esto equivale al `r num(100 * lon[["1,5"]] / longitud_2d, 1)` % de la longitud total en planta.
+
+La tubería de 2,5 pulgadas suma `r num(lon[["2,5"]])` m y la de 1 pulgada `r num(lon[["1"]])` m.
+
+La longitud total en planta es de **`r num(longitud_2d)` m**. Al considerar la componente vertical, la longitud estimada en 3D es de **`r num(longitud_3d)` m**.
+
+### Longitud por componente
+
+```{r}
+#| label: tbl-componentes
+#| tbl-cap: "Longitud de tubería según componente del sistema."
+
+resumen_componente <- tuberias |>
+  st_drop_geometry() |>
+  group_by(
+    componente
+  ) |>
+  summarise(
+    polilineas = n(),
+
+    longitud_m =
+      sum(longitud_m),
+
+    diametros =
+      paste(
+        sort(
+          unique(
+            as.character(
+              diametro
+            )
+          )
+        ),
+        collapse = "; "
+      ),
+
+    .groups = "drop"
+  )
+
+lc <- setNames(
+  resumen_componente$longitud_m,
+  resumen_componente$componente
+)
+
+knitr::kable(
+  data.frame(
+    Componente =
+      c(
+        resumen_componente$componente,
+        "Total"
+      ),
+
+    `Diámetros (pulg)` =
+      c(
+        resumen_componente$diametros,
+        ""
+      ),
+
+    Polilíneas =
+      c(
+        resumen_componente$polilineas,
+        nrow(tuberias)
+      ),
+
+    `Longitud en planta (m)` =
+      num(
+        c(
+          resumen_componente$longitud_m,
+          longitud_2d
+        )
+      ),
+
+    check.names = FALSE
+  ),
+
+  align = "llrr"
+)
+```
+
+De los `r num(longitud_2d)` m de tubería, `r num(lc[["Conducción"]])` m corresponden a conducción y `r num(lc[["Distribución"]])` m a distribución.
+
+### Perfil de la conducción
+
+El perfil representa la variación de la cota a lo largo de la conducción desde la naciente hasta el tanque de almacenamiento.
+
+```{r}
+#| label: fig-perfil
+#| fig-cap: "Perfil longitudinal de la conducción desde la naciente hasta el tanque de almacenamiento."
+
+conduccion <- recorrido(
+  c(
+    "DB",
+    "13"
+  )
+) |>
+  mutate(
+    seccion = if_else(
+      tramo == "DB",
+
+      "Naciente a caseta (2 pulg)",
+
+      "Bombeo a tanque (2,5 pulg)"
+    )
+  )
+
+ubicar_en <- function(
+  ids,
+  perfil
+) {
+
+  vertices <- st_as_sf(
+    perfil,
+    coords = c(
+      "x",
+      "y"
+    ),
+    crs = 8908
+  )
+
+  elementos <- filter(
+    interes,
+    id %in% ids
+  )
+
+  elementos |>
+    st_drop_geometry() |>
+    mutate(
+      distancia_m =
+        perfil$distancia_m[
+          st_nearest_feature(
+            elementos,
+            vertices
+          )
+        ]
+    )
+}
+
+elementos_conduccion <- ubicar_en(
+  c(
+    5,
+    8,
+    136,
+    156
+  ),
+  conduccion
+) |>
+  mutate(
+    rotulo = case_when(
+      id == 5 ~
+        "Naciente (P5)",
+
+      id == 8 ~
+        "Paso elevado (P8)",
+
+      id == 136 ~
+        "Caseta de bombeo (P136)",
+
+      id == 156 ~
+        "Tanque (P156)"
+    ),
+
+    y_rotulo =
+      cota_m +
+      case_when(
+        id == 5 ~ 12,
+        id == 8 ~ -10,
+        id == 136 ~ -12,
+        id == 156 ~ 12
+      ),
+
+    x_rotulo =
+      distancia_m +
+      case_when(
+        id == 5 ~ 45,
+        id == 8 ~ 20,
+        id == 136 ~ 80,
+        id == 156 ~ -80
+      )
+  )
+
+desnivel_bombeo <-
+  cota_el[["156"]] -
+  cota_el[["136"]]
+
+largo_bombeo <-
+  tuberias$longitud_m[
+    tuberias$EntityHand ==
+      "13"
+  ]
+
+largo_conduccion <-
+  max(
+    conduccion$distancia_m
+  )
+
+grafico_perfil <- ggplot(
+  conduccion,
+  aes(
+    x = distancia_m,
+    y = cota_m
+  )
+) +
+  geom_line(
+    aes(
+      colour = seccion,
+      group = seccion
+    ),
+    linewidth = 1
+  ) +
+  geom_point(
+    aes(
+      colour = seccion,
+
+      text = paste0(
+        "Punto P",
+        punto,
+        " (",
+        codigo,
+        ")",
+
+        "\nCota: ",
+        num(
+          cota_m,
+          2
+        ),
+        " m",
+
+        "\nDistancia desde la naciente: ",
+        num(
+          distancia_m,
+          1
+        ),
+        " m",
+
+        "\nDiámetro: ",
+        diametro,
+        " pulg"
+      )
+    ),
+
+    size = 1.8,
+    show.legend = FALSE
+  ) +
+  geom_point(
+    data =
+      elementos_conduccion,
+
+    colour = "black",
+    size = 2.8
+  ) +
+  geom_text(
+    data =
+      elementos_conduccion,
+
+    aes(
+      x = x_rotulo,
+      y = y_rotulo,
+      label = rotulo
+    ),
+
+    size = 3.2
+  ) +
+  annotate(
+    "text",
+
+    x = 330,
+    y = 790,
+
+    label =
+      paste0(
+        "Desnivel hasta el tanque: ",
+        num(
+          desnivel_bombeo,
+          1
+        ),
+        " m"
+      ),
+
+    size = 3.4,
+    fontface = "bold"
+  ) +
+  scale_colour_manual(
+    values = c(
+      "Naciente a caseta (2 pulg)" =
+        "#4575b4",
+
+      "Bombeo a tanque (2,5 pulg)" =
+        "#d97904"
+    ),
+
+    name = NULL
+  ) +
+  scale_x_continuous(
+    labels =
+      \(x) num(
+        x,
+        0
+      )
+  ) +
+  scale_y_continuous(
+    labels =
+      \(x) num(
+        x,
+        0
+      )
+  ) +
+  labs(
+    title =
+      "Perfil de la conducción",
+
+    x =
+      "Distancia desde la naciente (m)",
+
+    y =
+      "Cota (m)"
+  ) +
+  theme_minimal()
+
+ggplotly(
+  grafico_perfil,
+  tooltip = "text"
+) |>
+  config(
+    locale = "es",
+    displaylogo = FALSE
+  ) |>
+  layout(
+    legend = list(
+      orientation = "h",
+      y = -0.2
+    )
+  )
+```
+
+La @fig-perfil representa aproximadamente `r num(largo_conduccion, 0)` m de conducción.
+
+La naciente se encuentra a `r num(cota_el[["5"]], 1)` m y la caseta de bombeo a `r num(cota_el[["136"]], 1)` m.
+
+Desde la caseta hasta el tanque de almacenamiento existe un aumento de cota de aproximadamente **`r num(desnivel_bombeo, 1)` m**.
+
+### Diferencia de cota en los ramales
+
+Como análisis derivado se calcula la diferencia de cota entre los puntos de distribución y el tanque utilizado como referencia para cada tramo.
+
+Expresada en metros de columna de agua, esta diferencia puede utilizarse como una aproximación de la presión estática.
+
+No corresponde a una modelación hidráulica, ya que no considera caudal, pérdidas de carga, accesorios, nivel real del agua ni condiciones de operación.
+
+```{r}
+#| label: fig-presion
+#| fig-cap: "Diferencia de cota expresada como presión estática aproximada a lo largo de los ramales."
+#| fig-height: 6
+
+ramales <- list(
+
+  "Oeste" = list(
+    tramos =
+      c(
+        "37",
+        "2F",
+        "29"
+      ),
+
+    invertir =
+      c(
+        "37",
+        "2F",
+        "29"
+      )
+  ),
+
+  "Este" = list(
+    tramos =
+      c(
+        "46",
+        "50",
+        "63",
+        "79"
+      ),
+
+    invertir =
+      character(0)
+  ),
+
+  "Norte principal" = list(
+    tramos =
+      c(
+        "8E",
+        "9A",
+        "A3"
+      ),
+
+    invertir =
+      character(0)
+  ),
+
+  "Norte secundario" = list(
+    tramos = "AE",
+
+    invertir =
+      character(0)
+  )
+)
+
+presion <- lapply(
+  names(ramales),
+
+  \(r) {
+
+    recorrido(
+      ramales[[r]]$tramos,
+      ramales[[r]]$invertir
+    ) |>
+      mutate(
+        ramal = r
+      )
+  }
+) |>
+  bind_rows() |>
+  distinct(
+    ramal,
+    distancia_m,
+    .keep_all = TRUE
+  ) |>
+  mutate(
+
+    abastece = case_when(
+
+      tramo == "79" ~
+        "TQG 115",
+
+      tramo %in%
+        c(
+          "9A",
+          "A3"
+        ) ~
+        "TQG 67",
+
+      TRUE ~
+        "Tanque de almacenamiento"
+    ),
+
+    cota_referencia =
+      case_when(
+
+        abastece ==
+          "TQG 115" ~
+          cota_el[["115"]],
+
+        abastece ==
+          "TQG 67" ~
+          cota_el[["67"]],
+
+        TRUE ~
+          cota_el[["156"]]
+      ),
+
+    presion_m =
+      cota_referencia -
+      cota_m,
+
+    ramal =
+      factor(
+        ramal,
+        levels = names(ramales)
+      ),
+
+    abastece =
+      factor(
+        abastece,
+        levels = c(
+          "Tanque de almacenamiento",
+          "TQG 115",
+          "TQG 67"
+        )
+      )
+  )
+
+posicion_tqg <- presion |>
+  filter(
+    abastece !=
+      "Tanque de almacenamiento"
+  ) |>
+  group_by(ramal) |>
+  summarise(
+    distancia_m =
+      min(distancia_m),
+
+    tqg =
+      as.character(
+        first(abastece)
+      ),
+
+    .groups = "drop"
+  )
+
+altura_rotulo <-
+  max(
+    presion$presion_m
+  ) * 1.12
+
+maximos <- presion |>
+  group_by(ramal) |>
+  slice_max(
+    presion_m,
+    n = 1,
+    with_ties = FALSE
+  ) |>
+  ungroup()
+
+ggplot(
+  presion,
+  aes(
+    x = distancia_m,
+    y = presion_m,
+    colour = abastece
+  )
+) +
+  geom_vline(
+    data = posicion_tqg,
+
+    aes(
+      xintercept =
+        distancia_m
+    ),
+
+    colour = "#d7191c",
+    linewidth = 1
+  ) +
+  geom_label(
+    data =
+      posicion_tqg,
+
+    aes(
+      x = distancia_m,
+      y = altura_rotulo,
+      label = tqg
+    ),
+
+    colour = "#d7191c",
+    fill = "white",
+    size = 3,
+    inherit.aes = FALSE
+  ) +
+  geom_point(
+    size = 1.8
+  ) +
+  geom_text(
+    data = maximos,
+
+    aes(
+      label = paste0(
+        "P",
+        punto,
+        ": ",
+        num(
+          presion_m,
+          1
+        ),
+        " m"
+      )
+    ),
+
+    vjust = -0.9,
+    hjust = 1,
+    size = 3,
+    colour = "black",
+    show.legend = FALSE
+  ) +
+  facet_wrap(
+    ~ ramal,
+    ncol = 2,
+    scales = "free_x"
+  ) +
+  scale_colour_manual(
+    values = c(
+      "Tanque de almacenamiento" =
+        "#146b73",
+
+      "TQG 115" =
+        "#d97904",
+
+      "TQG 67" =
+        "#944ca0"
+    ),
+
+    name =
+      "Referencia"
+  ) +
+  scale_y_continuous(
+    labels =
+      \(x) num(
+        x,
+        0
+      ),
+
+    expand =
+      expansion(
+        mult = c(
+          0.05,
+          0.25
+        )
+      )
+  ) +
+  labs(
+    title =
+      "Diferencia de cota a lo largo de los ramales",
+
+    x =
+      "Distancia desde el inicio del ramal (m)",
+
+    y =
+      "Diferencia de cota (m.c.a.)",
+
+    caption =
+      fuente
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position =
+      "bottom"
+  )
+```
+
+```{r}
+#| label: tbl-presion
+#| tbl-cap: "Máxima diferencia de cota calculada por ramal."
+
+pmax <- setNames(
+  maximos$presion_m,
+  as.character(
+    maximos$ramal
+  )
+)
+
+ppto <- setNames(
+  maximos$punto,
+  as.character(
+    maximos$ramal
+  )
+)
+
+presion |>
+  group_by(
+    Ramal = ramal
+  ) |>
+  summarise(
+    `Longitud (m)` =
+      num(
+        max(
+          distancia_m
+        ),
+        0
+      ),
+
+    `Máximo aproximado (m.c.a.)` =
+      num(
+        max(
+          presion_m
+        ),
+        1
+      ),
+
+    Punto =
+      paste0(
+        "P",
+        punto[
+          which.max(
+            presion_m
+          )
+        ]
+      ),
+
+    .groups =
+      "drop"
+  ) |>
+  knitr::kable(
+    align = "lrrl"
+  )
+```
+
+La mayor diferencia de cota calculada aparece en el ramal norte principal, con `r num(pmax[["Norte principal"]], 1)` m en el punto P`r ppto[["Norte principal"]]`.
+
+Los valores deben interpretarse únicamente como diferencias de elevación expresadas en metros de columna de agua.
+
+## Mapas
+
+### Red de tuberías por diámetro
+
+El primer mapa representa las tuberías según su diámetro nominal.
+
+```{r}
+#| label: fig-mapa-diametros
+#| fig-cap: "Red de tuberías según diámetro nominal en CR-SIRGAS / CRTM05."
+#| fig-height: 6
+
+colores_diametro <- c(
+  "1" = "#4575b4",
+  "1,5" = "#00796b",
+  "2" = "#944ca0",
+  "2,5" = "#d97904",
+  "3" = "#bf3751"
+)
+
+extension <- st_bbox(
+  st_buffer(
+    st_as_sfc(
+      st_bbox(tuberias)
+    ),
+    150
+  )
+)
+
+ggplot() +
+  geom_sf(
+    data =
+      canton_sistema,
+
+    fill =
+      "grey95",
+
+    colour =
+      "grey60"
+  ) +
+  geom_sf(
+    data = tuberias,
+
+    aes(
+      colour =
+        diametro
+    ),
+
+    linewidth = 1.1
+  ) +
+  geom_sf(
+    data = interes,
+
+    shape = 21,
+    fill = "white",
+    colour = "black",
+    size = 2.5
+  ) +
+  scale_colour_manual(
+    values =
+      colores_diametro,
+
+    name =
+      "Diámetro (pulgadas)"
+  ) +
+  coord_sf(
+    xlim =
+      extension[
+        c(
+          "xmin",
+          "xmax"
+        )
+      ],
+
+    ylim =
+      extension[
+        c(
+          "ymin",
+          "ymax"
+        )
+      ],
+
+    datum =
+      st_crs(8908),
+
+    expand =
+      FALSE
+  ) +
+  labs(
+    title =
+      "Red de tuberías por diámetro nominal",
+
+    subtitle =
+      paste0(
+        "Santa Teresita de Boruca, cantón de ",
+        resumen_canton$canton[1]
+      ),
+
+    x =
+      "Este (m)",
+
+    y =
+      "Norte (m)",
+
+    caption =
+      fuente_mapa
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position =
+      "bottom",
+
+    axis.text.x =
+      element_text(
+        angle = 30,
+        hjust = 1
+      )
+  )
+```
+
+La @fig-mapa-diametros permite observar la distribución espacial de los diferentes diámetros de tubería dentro del sistema.
+
+### Elevación a lo largo de la red
+
+Para el segundo mapa las tuberías se dividen en segmentos entre vértices consecutivos.
+
+A cada segmento se le asigna la cota del punto del levantamiento más cercano a su centro.
+
+```{r}
+#| label: preparar-mapa-cotas
+
+coordenadas <- st_coordinates(
+  tuberias
+) |>
+  as.data.frame() |>
+  group_by(L1) |>
+  mutate(
+    x2 = lead(X),
+    y2 = lead(Y)
+  ) |>
+  ungroup() |>
+  filter(
+    !is.na(x2)
+  )
+
+geometria_tramos <- lapply(
+  seq_len(
+    nrow(coordenadas)
+  ),
+
+  \(i) {
+
+    st_linestring(
+      matrix(
+        c(
+          coordenadas$X[i],
+          coordenadas$x2[i],
+          coordenadas$Y[i],
+          coordenadas$y2[i]
+        ),
+        ncol = 2
+      )
+    )
+  }
+)
+
+tramos <- st_sf(
+  tramo_cad =
+    tuberias$EntityHand[
+      coordenadas$L1
+    ],
+
+  diametro =
+    tuberias$diametro[
+      coordenadas$L1
+    ],
+
+  geometry =
+    st_sfc(
+      geometria_tramos,
+      crs = 8908
+    )
+)
+
+centros <- st_centroid(
+  st_geometry(tramos)
+)
+
+tramos$cota_m <-
+  puntos$cota_m[
+    st_nearest_feature(
+      centros,
+      st_zm(puntos)
+    )
+  ]
+
+tramos$longitud_m <-
+  as.numeric(
+    st_length(tramos)
+  )
+
+knitr::kable(
+  data.frame(
+
+    Medida = c(
+      "Tramos entre vértices",
+      "Longitud total de los tramos (m)",
+      "Cota mínima asignada (m)",
+      "Cota máxima asignada (m)"
+    ),
+
+    Valor = c(
+      nrow(tramos),
+
+      num(
+        sum(
+          tramos$longitud_m
+        )
+      ),
+
+      num(
+        min(
+          tramos$cota_m
+        ),
+        3
+      ),
+
+      num(
+        max(
+          tramos$cota_m
+        ),
+        3
+      )
+    )
+  )
+)
+```
+
+```{r}
+#| label: fig-mapa-cotas
+#| fig-cap: "Elevación de la red de tuberías según la cota del punto del levantamiento más cercano."
+#| fig-height: 7
+
+tramos_web <- st_transform(
+  tramos,
+  4326
+)
+
+puntos_web <- st_transform(
+  st_zm(puntos),
+  4326
+)
+
+elementos_web <- interes |>
+  filter(
+    id %in%
+      c(
+        5,
+        136,
+        156,
+        67,
+        115
+      )
+  ) |>
+  mutate(
+    rotulo = case_when(
+      id == 5 ~
+        "Naciente",
+
+      id == 136 ~
+        "Caseta de bombeo",
+
+      id == 156 ~
+        "Tanque de almacenamiento",
+
+      TRUE ~
+        paste0(
+          "TQG ",
+          id
+        )
+    )
+  ) |>
+  st_transform(
+    4326
+  )
+
+limites <- st_bbox(
+  tramos_web
+)
+
+paleta_cota <- colorNumeric(
+  palette = "viridis",
+  domain = tramos_web$cota_m
+)
+
+leaflet(
+  tramos_web
+) |>
+
+  addProviderTiles(
+    providers$Esri.WorldImagery,
+    group =
+      "Imágenes de satélite (Esri)"
+  ) |>
+
+  addProviderTiles(
+    providers$Esri.WorldTopoMap,
+    group =
+      "Mapa topográfico (Esri)"
+  ) |>
+
+  fitBounds(
+    limites[["xmin"]],
+    limites[["ymin"]],
+    limites[["xmax"]],
+    limites[["ymax"]]
+  ) |>
+
+  addPolylines(
+    color =
+      ~paleta_cota(
+        cota_m
+      ),
+
+    weight = 5,
+    opacity = 1,
+
+    label =
+      ~paste0(
+        "Cota: ",
+        num(
+          cota_m,
+          1
+        ),
+        " m · tubería de ",
+        diametro,
+        " pulg"
+      ),
+
+    highlightOptions =
+      highlightOptions(
+        weight = 8,
+        bringToFront = TRUE
+      ),
+
+    group =
+      "Tubería por cota"
+  ) |>
+
+  addCircleMarkers(
+    data =
+      elementos_web,
+
+    radius = 7,
+
+    stroke = TRUE,
+
+    color =
+      "#203843",
+
+    weight = 2,
+
+    fillColor =
+      "white",
+
+    fillOpacity = 1,
+
+    label =
+      ~paste0(
+        rotulo,
+        " · ",
+        num(
+          cota_m,
+          1
+        ),
+        " m"
+      ),
+
+    popup =
+      ~paste0(
+        "<b>",
+        elemento,
+        "</b><br>",
+        "Punto: P",
+        id,
+        "<br>",
+        "Código de campo: ",
+        codigo,
+        "<br>",
+        "Cota: ",
+        num(
+          cota_m,
+          3
+        ),
+        " m"
+      ),
+
+    group =
+      "Elementos principales"
+  ) |>
+
+  addCircleMarkers(
+    data =
+      puntos_web,
+
+    radius = 4,
+
+    stroke = FALSE,
+
+    color =
+      "#555555",
+
+    fillColor =
+      "#555555",
+
+    fillOpacity = 0.7,
+
+    label =
+      ~paste0(
+        "P",
+        id,
+        " · ",
+        codigo,
+        " · cota ",
+        num(
+          cota_m,
+          3
+        ),
+        " m"
+      ),
+
+    clusterOptions =
+      markerClusterOptions(),
+
+    group =
+      "Puntos del levantamiento"
+  ) |>
+
+  addLegend(
+    position =
+      "bottomleft",
+
+    pal =
+      paleta_cota,
+
+    values =
+      tramos_web$cota_m,
+
+    title =
+      "Cota (m)",
+
+    opacity = 1
+  ) |>
+
+  addLayersControl(
+    baseGroups = c(
+      "Imágenes de satélite (Esri)",
+      "Mapa topográfico (Esri)"
+    ),
+
+    overlayGroups = c(
+      "Tubería por cota",
+      "Elementos principales",
+      "Puntos del levantamiento"
+    ),
+
+    options =
+      layersControlOptions(
+        collapsed = FALSE
+      )
+  ) |>
+
+  hideGroup(
+    "Puntos del levantamiento"
+  ) |>
+
+  addScaleBar(
+    position =
+      "bottomright"
+  )
+```
+
+La @fig-mapa-cotas representa la variación altimétrica de la red.
+
+Los segmentos con mayor elevación se concentran alrededor del tanque de almacenamiento. La conducción entre la caseta de bombeo y el tanque presenta un aumento marcado de cota, mientras que desde el tanque los ramales de distribución descienden hacia diferentes sectores.
+
+## Discusión y conclusiones
+
+La red cartografiada contiene `r nrow(tuberias)` polilíneas de tubería con una longitud total en planta de **`r num(longitud_2d)` m**. La tubería de 1,5 pulgadas representa la mayor proporción de la red. Del total, `r num(lc[["Conducción"]])` m corresponden a conducción y `r num(lc[["Distribución"]])` m a distribución.
+
+El perfil longitudinal muestra la variación de elevación a lo largo de aproximadamente `r num(largo_conduccion, 0)` m de conducción. La naciente se encuentra a `r num(cota_el[["5"]], 1)` m, la caseta de bombeo a `r num(cota_el[["136"]], 1)` m y el tanque de almacenamiento a `r num(cota_el[["156"]], 1)` m. Entre la caseta y el tanque existe un desnivel aproximado de **`r num(desnivel_bombeo, 1)` m**.
+
+La unión espacial permitió determinar que los puntos del levantamiento se encuentran en el cantón de **`r resumen_canton$canton[1]`**, provincia de **`r resumen_canton$provincia[1]`**. La información altimétrica también permitió representar la variación de elevación de la red y calcular diferencias de cota a lo largo de los ramales.
+
+El análisis está limitado por la información disponible en el levantamiento. El conjunto no contiene información completa sobre material, estado de la infraestructura, caudal, presión medida ni condiciones de operación. Por esta razón, las diferencias de cota expresadas en metros de columna de agua no representan una simulación hidráulica del sistema.
+
+La aplicación Shiny complementa el documento al permitir consultar interactivamente los tramos según diámetro y longitud. Una posible mejora sería incorporar más variables de infraestructura cuando estén disponibles y ampliar los filtros utilizados en la aplicación.
+
+## Referencias
+
+Instituto Geográfico Nacional. (s. f.). *Límite cantonal 1:5000* \[capa geoespacial\]. Sistema Nacional de Información Territorial.
+
+Pebesma, E. (2018). Simple features for R: Standardized support for spatial vector data. *The R Journal, 10*(1), 439–446.\
+<https://doi.org/10.32614/RJ-2018-009>
+
+R Core Team. (2026). *R: A language and environment for statistical computing*. R Foundation for Statistical Computing.\
+<https://www.R-project.org/>
+
+Universidad de Costa Rica. (2026). *PF-0953 Programación en R: materiales del curso, segundo ciclo 2026*.\
+<https://pf0953-programacionr.github.io/2026-ii/>
+
+Wickham, H., Averick, M., Bryan, J., Chang, W., McGowan, L. D., François, R., Grolemund, G., Hayes, A., Henry, L., Hester, J., Kuhn, M., Pedersen, T. L., Miller, E., Bache, S. M., Müller, K., Ooms, J., Robinson, D., Seidel, D. P., Spinu, V., ... Yutani, H. (2019). Welcome to the tidyverse. *Journal of Open Source Software, 4*(43), 1686.\
+<https://doi.org/10.21105/joss.01686>
+
+## Declaración de uso de asistentes de inteligencia artificial
+
+Se utilizaron asistentes de inteligencia artificial como herramientas de apoyo durante el desarrollo y revisión del proyecto.
+
+**ChatGPT (OpenAI)** se utilizó para revisar y depurar código en R, explicar errores durante la ejecución, organizar la estructura del documento computacional y de la aplicación Shiny, y apoyar la revisión de la redacción.
+
+**Claude (Anthropic)** se utilizó para revisar versiones previas del trabajo, comprobar la coherencia entre el código, los resultados y los requisitos de las tareas, y apoyar la identificación de errores.
+
+La mayor parte del código que utilicé en el proyecto se basa directamente en contenidos, paquetes y funciones trabajados durante el curso, entre ellos Quarto, `dplyr`, `ggplot2`, `plotly`, `DT`, `sf` y `leaflet`. También apliqué procedimientos vistos en clase para la lectura y transformación de capas, el manejo de sistemas de referencia, las uniones espaciales, el cálculo de distancias y la elaboración de tablas, gráficos y mapas.
+
+El apoyo de los asistentes de inteligencia artificial fue mayor en algunas partes donde fue necesario combinar varias de estas operaciones, por ejemplo, para construir el recorrido de las tuberías utilizado en los perfiles, calcular la longitud tridimensional a partir de coordenadas XYZ, realizar algunas verificaciones mediante expresiones regulares y organizar los ramales para obtener variables derivadas de las cotas.
+
+Estas partes las desarrollé a partir de los datos disponibles y de las decisiones técnicas que fui tomando durante el proyecto. Definí qué aspectos analizar, cómo interpretar el funcionamiento del sistema, qué componentes considerar, cómo dividir la red entre conducción y distribución y cómo interpretar los resultados obtenidos.
+
+Ejecuté y revisé todo el código incluido en el documento, así como los resultados generados, antes de realizar la entrega.
